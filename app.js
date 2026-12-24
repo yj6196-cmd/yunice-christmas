@@ -37,75 +37,32 @@
   mailtoBtn.href = MAILTO_URL;
 
   /* =======================================================
-     오르골 음악 (Web Audio · 직접 만든 잔잔한 멜로디)
+     배경 음악 — 음악 상자 왈츠 (musicbox.mp3) + Web Audio 효과음
+     · 별 클릭(사용자 제스처) 안에서 <audio id="bgm"> 을 곧바로 재생
+     · 브라우저 정책으로 막히면 다음 제스처에서 자동 재시도
+     · MP3 를 아예 재생할 수 없을 때만 Web Audio 오르골 폴백
      ======================================================= */
   const Music = (() => {
-    let ctx = null, master = null, timer = null;
-    let muted = false, started = false, nextIdx = 0, loopStart = 0;
-    let noteCount = 0;
+    const bgm = $('#bgm');
+    const BGM_VOL = 0.85;
 
-    const BEAT = 0.72;                 // 3/4 박자, 한 마디 2.16초
+    let ctx = null, sfxMaster = null;
+    let muted = false, started = false;
+    let audioOK = false, audioDead = false;
+    let retryArmed = false, retryFailed = false, retryListeners = [];
+
     const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
-    // 화음: D · Bm · G · A
-    const CH = {
-      D:  { r: 62, f: 69, t: 66, o: 74 },
-      Bm: { r: 59, f: 66, t: 62, o: 71 },
-      G:  { r: 55, f: 62, t: 59, o: 67 },
-      A:  { r: 57, f: 64, t: 61, o: 69 },
-    };
-    // 10마디: 멜로디 8마디 + 화음만 있는 2마디 (G → A 로 이어져 처음으로)
-    const BARS = [
-      { ch: 'D',  mel: [81, 86, 90] },   // A5  D6  F#6
-      { ch: 'Bm', mel: [83, 81, 78] },   // B5  A5  F#5
-      { ch: 'G',  mel: [79, 83, 86] },   // G5  B5  D6
-      { ch: 'A',  mel: [88, 85, 81] },   // E6  C#6 A5
-      { ch: 'D',  mel: [86, 90, 93] },   // D6  F#6 A6
-      { ch: 'G',  mel: [86, 83, 79] },   // D6  B5  G5
-      { ch: 'A',  mel: [81, 85, 88] },   // A5  C#6 E6
-      { ch: 'D',  mel: [86, 78, 74] },   // D6  F#5 D5
-      { ch: 'G',  mel: [] },
-      { ch: 'A',  mel: [] },
-    ];
-    const TOTAL_BEATS = BARS.length * 3;
-
-    const events = [];
-    BARS.forEach((bar, bi) => {
-      const c = CH[bar.ch];
-      const arp = [c.r, c.f, c.o, c.t, c.o, c.f];
-      arp.forEach((m, k) => events.push({ t: bi * 3 + k * 0.5, m, type: 'arp' }));
-      bar.mel.forEach((m, k) => events.push({ t: bi * 3 + k, m, type: 'mel' }));
-      events.push({ t: bi * 3, m: c.r - 12, type: 'bass' });
-    });
-    events.sort((a, b) => a.t - b.t);
-
+    /* ---------- Web Audio (효과음 · 폴백 전용) ---------- */
     function ensureCtx() {
       if (ctx) return true;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
       try {
         ctx = new AC();
-        master = ctx.createGain();
-        master.gain.value = muted ? 0 : 0.6;
-
-        const tone = ctx.createBiquadFilter();
-        tone.type = 'lowpass';
-        tone.frequency.value = 5600;
-
-        const delay = ctx.createDelay(1.0);
-        delay.delayTime.value = 0.36;
-        const fb = ctx.createGain();
-        fb.gain.value = 0.32;
-        const wet = ctx.createGain();
-        wet.gain.value = 0.24;
-
-        master.connect(tone);
-        tone.connect(ctx.destination);
-        tone.connect(delay);
-        delay.connect(fb);
-        fb.connect(delay);
-        delay.connect(wet);
-        wet.connect(ctx.destination);
+        sfxMaster = ctx.createGain();
+        sfxMaster.gain.value = muted ? 0 : 1.0;
+        sfxMaster.connect(ctx.destination);
         return true;
       } catch (e) {
         ctx = null;
@@ -113,23 +70,29 @@
       }
     }
 
-    // 오르골 · 차임벨 한 음
+    function wakeCtx() {
+      if (!ensureCtx()) return false;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      return true;
+    }
+
+    // 차임벨 한 음
     function bell(freq, t, vol, dur) {
+      if (!ctx) return;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(vol, t + 0.006);
+      g.gain.linearRampToValueAtTime(vol, t + 0.005);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      g.connect(master);
+      g.connect(sfxMaster);
 
-      const partials = [
-        { mul: 1, gain: 1, type: 'sine' },
-        { mul: 2.0, gain: 0.26, type: 'sine' },
-        { mul: 4.02, gain: 0.07, type: 'sine' },
-      ];
-      partials.forEach((p) => {
+      [
+        { mul: 1, gain: 1 },
+        { mul: 2.0, gain: 0.30 },
+        { mul: 4.02, gain: 0.09 },
+      ].forEach((p) => {
         const o = ctx.createOscillator();
         const pg = ctx.createGain();
-        o.type = p.type;
+        o.type = 'sine';
         o.frequency.value = freq * p.mul;
         pg.gain.value = p.gain;
         o.connect(pg);
@@ -139,65 +102,153 @@
       });
     }
 
-    function bassPad(freq, t) {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.value = freq;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.035, t + 0.4);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
-      o.connect(g);
-      g.connect(master);
-      o.start(t);
-      o.stop(t + 2.5);
+    /* ---------- 폴백 오르골 (MP3 재생이 완전히 불가능할 때만) ---------- */
+    const FB_BEAT = 0.72;
+    const FB_CH = {
+      D:  { r: 62, f: 69, t: 66, o: 74 },
+      Bm: { r: 59, f: 66, t: 62, o: 71 },
+      G:  { r: 55, f: 62, t: 59, o: 67 },
+      A:  { r: 57, f: 64, t: 61, o: 69 },
+    };
+    const FB_BARS = [
+      { ch: 'D',  mel: [81, 86, 90] },
+      { ch: 'Bm', mel: [83, 81, 78] },
+      { ch: 'G',  mel: [79, 83, 86] },
+      { ch: 'A',  mel: [88, 85, 81] },
+      { ch: 'D',  mel: [86, 90, 93] },
+      { ch: 'G',  mel: [86, 83, 79] },
+      { ch: 'A',  mel: [81, 85, 88] },
+      { ch: 'D',  mel: [86, 78, 74] },
+      { ch: 'G',  mel: [] },
+      { ch: 'A',  mel: [] },
+    ];
+    const fbEvents = [];
+    FB_BARS.forEach((bar, bi) => {
+      const c = FB_CH[bar.ch];
+      [c.r, c.f, c.o, c.t, c.o, c.f].forEach((m, k) => fbEvents.push({ t: bi * 3 + k * 0.5, m, type: 'arp' }));
+      bar.mel.forEach((m, k) => fbEvents.push({ t: bi * 3 + k, m, type: 'mel' }));
+      fbEvents.push({ t: bi * 3, m: c.r - 12, type: 'bass' });
+    });
+    fbEvents.sort((a, b) => a.t - b.t);
+    const fb = { on: false, timer: 0, nextIdx: 0, loopStart: 0 };
+
+    function fbPlay(ev, when) {
+      if (ev.type === 'mel') bell(mtof(ev.m), when, 0.21, 2.0);
+      else if (ev.type === 'arp') bell(mtof(ev.m), when, 0.085, 1.35);
+      else {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.value = mtof(ev.m);
+        g.gain.setValueAtTime(0.0001, when);
+        g.gain.linearRampToValueAtTime(0.085, when + 0.35);
+        g.gain.exponentialRampToValueAtTime(0.0001, when + 2.4);
+        o.connect(g);
+        g.connect(sfxMaster);
+        o.start(when);
+        o.stop(when + 2.5);
+      }
     }
 
-    function playEvent(ev, when) {
-      const f = mtof(ev.m);
-      if (ev.type === 'mel') bell(f, when, 0.15, 2.0);
-      else if (ev.type === 'arp') bell(f, when, 0.055, 1.35);
-      else bassPad(f, when);
-    }
-
-    function schedule() {
-      if (!ctx || !started || ctx.state !== 'running') return;
+    function fbSchedule() {
+      if (!ctx || !fb.on || ctx.state !== 'running') return;
       const now = ctx.currentTime;
       let guard = 0;
       while (guard++ < 64) {
-        const ev = events[nextIdx];
-        const when = loopStart + ev.t * BEAT;
-        if (when > now + 0.45) break;
-        if (when >= now - 0.08) playEvent(ev, Math.max(when, now + 0.01));
-        nextIdx++;
-        if (nextIdx >= events.length) {
-          nextIdx = 0;
-          loopStart += TOTAL_BEATS * BEAT + 0.7; // 마지막 음의 여운
+        const ev = fbEvents[fb.nextIdx];
+        const when = fb.loopStart + ev.t * FB_BEAT;
+        if (when > now + 0.5) break;
+        if (when >= now - 0.1) fbPlay(ev, Math.max(when, now + 0.01));
+        fb.nextIdx++;
+        if (fb.nextIdx >= fbEvents.length) {
+          fb.nextIdx = 0;
+          fb.loopStart += FB_BARS.length * 3 * FB_BEAT + 0.7;
         }
       }
     }
 
+    function startFallback() {
+      if (fb.on) return;
+      if (!wakeCtx()) return;
+      audioDead = true;
+      if (bgm) { try { bgm.pause(); } catch (e) {} }
+      fb.on = true;
+      fb.loopStart = ctx.currentTime + 0.18;
+      fb.nextIdx = 0;
+      fb.timer = setInterval(fbSchedule, 80);
+    }
+
+    /* ---------- <audio> 재생 · 재시도 ---------- */
+    function disarmRetry() {
+      retryListeners.forEach(([ev, fn]) => document.removeEventListener(ev, fn, true));
+      retryListeners = [];
+      retryArmed = false;
+    }
+
+    function armRetry() {
+      if (retryArmed || audioDead) return;
+      retryArmed = true;
+      const retry = () => {
+        if (audioDead || !started) { disarmRetry(); return; }
+        disarmRetry();
+        if (retryFailed) { startFallback(); return; }   // 두 번째 제스처에서도 막히면 폴백
+        retryFailed = true;
+        tryPlayAudio(true);
+      };
+      ['pointerdown', 'touchend', 'click', 'keydown'].forEach((ev) => {
+        document.addEventListener(ev, retry, true);
+        retryListeners.push([ev, retry]);
+      });
+    }
+
+    function tryPlayAudio(isRetry) {
+      if (!bgm || audioDead) return;
+      try { bgm.volume = BGM_VOL; bgm.muted = muted; } catch (e) {}
+      let p;
+      try { p = bgm.play(); } catch (e) { armRetry(); return; }
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          audioOK = true;
+          retryFailed = false;
+          disarmRetry();
+        }).catch((err) => {
+          const name = err && err.name;
+          if (name === 'NotAllowedError' || name === 'AbortError') {
+            if (isRetry) startFallback(); else armRetry();
+          } else {
+            startFallback();   // NotSupportedError 등 — 소스 자체를 못 읽음
+          }
+        });
+      } else {
+        audioOK = true;
+      }
+    }
+
+    if (bgm) {
+      bgm.addEventListener('error', () => { if (started) startFallback(); });
+    }
+
+    /* ---------- 공개 동작 ---------- */
     function start() {
-      if (!ensureCtx()) return;
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       if (started) return;
       started = true;
-      loopStart = ctx.currentTime + 0.18;
-      nextIdx = 0;
-      timer = setInterval(schedule, 80);
-      sparkle([86, 90, 93, 98], 0.06, 0.15, 1.8); // 별이 켜질 때의 작은 차임
+      wakeCtx();                        // 효과음용 AudioContext 를 제스처 안에서 깨움
+      if (bgm) tryPlayAudio(false); else startFallback();
+      sparkle([86, 90, 93, 98], 0.06, 0.16, 1.8);   // 별이 켜질 때의 작은 차임
     }
 
     function sparkle(notes, step, vol, dur) {
-      if (!ensureCtx()) return;
+      if (!wakeCtx()) return;
       const t0 = ctx.currentTime + 0.02;
       notes.forEach((m, i) => bell(mtof(m), t0 + i * step, vol, dur));
     }
 
     function giftOpen() {
-      if (!ctx) return;
+      // 선물 상자를 여는 제스처 안에서, 음악이 멈춰 있으면 다시 재생 시도
+      if (started && bgm && bgm.paused && !muted && !audioDead) tryPlayAudio(false);
+      if (!wakeCtx()) return;
       const t0 = ctx.currentTime + 0.04;
-      [90, 93, 95, 98, 102, 105].forEach((m, i) => bell(mtof(m), t0 + i * 0.055, 0.12, 1.5));
+      [90, 93, 95, 98, 102, 105].forEach((m, i) => bell(mtof(m), t0 + i * 0.055, 0.17, 1.6));
       // 폭죽 같은 작은 노이즈 스파클
       try {
         const len = Math.floor(ctx.sampleRate * 0.5);
@@ -211,32 +262,47 @@
         bp.frequency.value = 5200;
         bp.Q.value = 0.9;
         const g = ctx.createGain();
-        g.gain.value = 0.11;
+        g.gain.value = 0.16;
         src.connect(bp);
         bp.connect(g);
-        g.connect(master);
+        g.connect(sfxMaster);
         src.start(t0 + 0.18);
       } catch (e) { /* 소리 장식은 실패해도 계속 */ }
     }
 
     function setMuted(m) {
       muted = m;
-      if (ctx && master) {
-        master.gain.setTargetAtTime(m ? 0 : 0.6, ctx.currentTime, 0.04);
+      if (bgm) { try { bgm.muted = m; } catch (e) {} }
+      if (ctx && sfxMaster) sfxMaster.gain.setTargetAtTime(m ? 0 : 1.0, ctx.currentTime, 0.03);
+      if (!m) {
+        if (started && bgm && bgm.paused && !audioDead) tryPlayAudio(false);
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
       }
-      if (!m && ctx && started && ctx.state === 'suspended') ctx.resume().catch(() => {});
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (!ctx || !started) return;
-      if (document.hidden) ctx.suspend().catch(() => {});
-      else if (!muted) ctx.resume().catch(() => {});
+      if (document.hidden) {
+        if (bgm && !bgm.paused) { try { bgm.pause(); } catch (e) {} }
+        if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {});
+      } else {
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+        if (started && !muted && bgm && bgm.paused && !audioDead) tryPlayAudio(false);
+      }
     });
 
     return {
       start, sparkle, giftOpen, setMuted,
       isMuted: () => muted,
       isStarted: () => started,
+      state: () => ({
+        started, muted, audioOK, audioDead, fallback: fb.on,
+        paused: bgm ? bgm.paused : null,
+        currentTime: bgm ? bgm.currentTime : null,
+        readyState: bgm ? bgm.readyState : null,
+        volume: bgm ? bgm.volume : null,
+        mutedEl: bgm ? bgm.muted : null,
+        ctx: ctx ? ctx.state : null,
+      }),
     };
   })();
 
