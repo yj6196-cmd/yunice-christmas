@@ -1,0 +1,32 @@
+/* =========================================================
+   이정임 님 전용 크리스마스 카드 — 루트 스타일 위에 얹는 오버라이드
+   · 루트 ../style.css 는 그대로 두고, 이 파일에서만 조정
+   · 단체 사진(폴라로이드) 없이 편지만 담은 카드의 여백 균형
+   ========================================================= */
+
+/* 편지 한 장이 화면 가운데에 온전히 담기도록 안쪽 여백을 조금 더 넉넉하게 */
+.card-inner { padding: 34px 22px 26px; }
+
+.card-eyebrow { margin-bottom: 8px; }
+.card-title { margin-bottom: 10px; }
+.card-to { margin-bottom: 2px; }
+
+.card-rule { margin: 16px auto 14px; }
+
+.card-body { line-height: 2.12; }
+
+.card-sign { margin: 18px 4px 0; }
+
+/* 사진이 빠진 자리: 서명 아래 여백과 버튼 위 간격을 맞춰 균형 있게 */
+.card-rule--soft { margin: 18px auto 0; }
+.card-actions { margin-top: 20px; gap: 10px; }
+
+.card-note { margin: 14px 0 0; }
+
+/* 아주 낮은 가로 화면(가로로 든 폰 등) */
+@media (max-height: 520px) {
+  .card-inner { padding: 24px 18px 18px; }
+  .card-body { line-height: 1.9; }
+  .card-rule--soft { margin-top: 12px; }
+  .card-actions { margin-top: 14px; }
+}
